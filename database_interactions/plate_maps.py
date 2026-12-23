@@ -1494,17 +1494,28 @@ def check_screen_dates(info, max_age_days=OLD_SCREEN_DAYS, today=None, share_roo
     return flagged[have].reset_index(drop=True)
 
 
-def check_destination_plates(info, cnx=None):
+def check_destination_plates(info, cnx=None, check_inventory=True):
     """Warn when a destination plate (Grid_num) is listed twice in the Info
     tab, or already exists in HiTS inventory as an IP_BARCODE or IP_GRID_NUM.
 
-    Uploading creates the destination plate in inventory, so an existing one
-    usually means the barcode was reused or an earlier upload of it got part
-    way. It's a warning, not an error: a deliberate rerun is fine.
+    A dose-response upload creates the destination plate in inventory, so an
+    existing one usually means the barcode was reused or an earlier upload of
+    it got part way. It's a warning, not an error: a deliberate rerun is fine.
+
+    A primary screen's plates are already registered in inventory, so there the
+    inventory lookup is pointless: pass check_inventory=False and HiTS is not
+    queried at all. A Grid_num repeated within the Info tab is still reported.
+
+    Args:
+        info (DataFrame): the parsed Info sheet.
+        cnx: open HiTS connection; one is made (and closed) if None.
+        check_inventory (bool): look the plates up in INV_PLATE. False for
+            primary screens (dose_response=False).
 
     Returns:
         dict: {'duplicated': [grid_nums listed more than once],
-               'in_hits': DataFrame of matching INV_PLATE rows}.
+               'in_hits': DataFrame of matching INV_PLATE rows (empty, and
+               not looked up, when check_inventory is False)}.
     """
     grids = [str(g).strip() for g in info.get('Grid_num', pd.Series(dtype=str)).dropna()]
     grids = [g for part in grids for g in part.split(';') if g.strip()]
@@ -1514,7 +1525,7 @@ def check_destination_plates(info, cnx=None):
         logger.warning(f"Destination plate(s) listed more than once in the Info tab: {', '.join(dup)}. "
                        "Each Grid_num must be a different plate.")
     in_hits = pd.DataFrame(columns=['IP_BARCODE', 'IP_GRID_NUM', 'IP_INS_DATE'])
-    if grids:
+    if grids and check_inventory:
         close = cnx is None
         cnx = cnx or _connect()
         try:
@@ -1529,8 +1540,9 @@ def check_destination_plates(info, cnx=None):
             rows = '\n'.join(f"  {r.IP_BARCODE} (grid_num {r.IP_GRID_NUM}, added {r.IP_INS_DATE})"
                              for r in in_hits.itertuples())
             logger.warning(f"{len(in_hits)} destination plate(s) already exist in HiTS inventory ({READ_DB}):\n"
-                           f"{rows}\nIs this a rerun of an earlier upload? If not, the barcode is already "
-                           "taken: give the plate a new Grid_num.")
+                           f"{rows}\nThis is fine for a rerun of an earlier upload. Otherwise the barcode is "
+                           "already taken: give the plate a new Grid_num. (Not checked for primary screens, "
+                           "whose plates are already in inventory.)")
     return {'duplicated': dup, 'in_hits': in_hits}
 
 
@@ -2405,7 +2417,7 @@ def make_dr_platemaps_and_folders(infile='', users=None, basedir='./', dose_resp
     check_screen_dates(info, share_root=share_root)
     if dose_response:
         _check_source_plates(info)  # fail now, not after folders are made and files copied
-    check_destination_plates(info)
+    check_destination_plates(info, check_inventory=dose_response)  # primary-screen plates already exist
     load_folders = []
     dr_plates = []  # (grid_num, path) of every *_DR_plate.xlsx written, for check_dr_plates
     raw_files = []  # raw instrument files copied into the toload folders, for tidying
