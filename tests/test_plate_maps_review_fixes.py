@@ -275,7 +275,7 @@ def test_folder_pipeline_passes_each_plate_its_own_row(tmp_path, monkeypatch):
         return pd.DataFrame({'Destination well': ['A01'], 'Sci_PosControl': [False], 'Sci_NegControl': [False]})
     monkeypatch.setattr(pm, '_read_info_sheet', lambda infile: ({}, info))
     monkeypatch.setattr(pm, 'make_dr_platemaps', fake_make)
-    monkeypatch.setattr(pm, 'check_destination_plates', lambda info: None)
+    monkeypatch.setattr(pm, 'check_destination_plates', lambda info, **k: None)
     (tmp_path / 'out' / '1_older_assay' / 'toload_0' / '20250101').mkdir(parents=True)
     result = pm.make_dr_platemaps_and_folders('info.xlsx', basedir=str(tmp_path / 'out'), share_root=str(share))
     assert seen == {'P1': 'use map', 'P2': 'use lots', 'P3': 'XYZ-MA01', 'P4': 'XYZ-MA01'}
@@ -677,6 +677,37 @@ def test_destination_plates_duplicated_or_already_in_hits(monkeypatch, caplog):
         out = pm.check_destination_plates(info, cnx=object())
     assert out['duplicated'] == ['P1'] and seen['g'] == ['P1', 'P2', 'P3']
     assert 'listed more than once' in caplog.text and 'already exist in HiTS' in caplog.text and 'P2 (grid_num P2' in caplog.text
+
+
+def test_destination_plates_primary_screen_skips_inventory_but_keeps_duplicate_warning(monkeypatch, caplog):
+    info = pd.DataFrame({'Grid_num': ['P1', 'P2;P3', 'P1']})
+
+    def no_query(*a, **k):
+        raise AssertionError('HiTS must not be queried for a primary screen')
+    monkeypatch.setattr(pm.pd, 'read_sql', no_query)
+    monkeypatch.setattr(pm, '_connect', no_query)
+    with caplog.at_level('WARNING'):
+        out = pm.check_destination_plates(info, check_inventory=False)
+    assert out['duplicated'] == ['P1'] and out['in_hits'].empty
+    assert 'listed more than once' in caplog.text and 'already exist' not in caplog.text
+
+
+def test_make_folders_checks_inventory_only_for_dose_response(tmp_path, monkeypatch):
+    share = tmp_path / 'share'
+    share.mkdir()
+    (share / 'run.csv').write_text('data')
+    info = pd.DataFrame({'Grid_num': ['P1'], 'Raw_assay_ID': [2863], 'Assay_name': ['test'],
+                         'Date_of_screen': [20260101], 'Raw_data_file': ['run.csv']})
+    monkeypatch.setattr(pm, '_read_info_sheet', lambda infile: ({}, info))
+    monkeypatch.setattr(pm, 'make_dr_platemaps', lambda *a, **k: pd.DataFrame(
+        {'Destination well': ['A01'], 'Sci_PosControl': [False], 'Sci_NegControl': [False]}))
+    monkeypatch.setattr(pm, '_check_source_plates', lambda info: None)
+    seen = []
+    monkeypatch.setattr(pm, 'check_destination_plates', lambda info, **k: seen.append(k['check_inventory']))
+    for flag in (True, False):
+        pm.make_dr_platemaps_and_folders('info.xlsx', basedir=str(tmp_path / f'out{flag}'), share_root=str(share),
+                                         dose_response=flag)
+    assert seen == [True, False]
 
 
 def test_step_2_warns_only_about_envision_block_order(tmp_path, caplog):
